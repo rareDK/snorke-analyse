@@ -27,6 +27,16 @@
         <button id="btn-start" class="big">Start nat</button>
         <p id="start-msg" class="muted small"></p>
       </div>
+      <details class="card tips">
+        <summary>Før første nat (Samsung Galaxy)</summary>
+        <ol class="small">
+          <li><b>Chrome må ikke sove:</b> Indstillinger → Batteri → Grænser for baggrundsforbrug → <i>Apps, der aldrig sover</i> → tilføj Chrome.</li>
+          <li><b>Ubegrænset batteri:</b> Indstillinger → Apps → Chrome → Batteri → <i>Ubegrænset</i>.</li>
+          <li><b>Strømbesparelse fra</b> om natten (eller sæt rutinen til ikke at slå til).</li>
+          <li><b>Lysstyrke helt ned</b> og telefonen i oplader. Appen går selv i fuldskærm og slukker næsten alle pixels efter 20 sek.</li>
+          <li>Tryk på skærmen om natten for at se status igen.</li>
+        </ol>
+      </details>
       <div id="last-night"></div>
     </section>
 
@@ -62,6 +72,7 @@
 
   <!-- Natskærm -->
   <div id="night" hidden>
+    <div class="night-hint" id="night-hint">Skærmen dæmpes om 20 sek · tryk for at se status</div>
     <div class="night-clock" id="night-clock">00:00</div>
     <div class="night-sub" id="night-sub">Kalibrerer…</div>
     <div class="meter"><div id="meter-bar"></div><div id="meter-thr"></div></div>

@@ -197,7 +197,7 @@ async function startNight() {
       ? `Optagelsen har været afbrudt ${session.gaps.length} gang(e). Lad skærmen være tændt og appen åben.` : '';
   }
   const meter = setInterval(() => {
-    if (detector.floor === null) return;
+    if (detector.floor === null || $('#night').classList.contains('deep')) return;
     const lo = detector.floor - 10, hi = detector.floor + 40;
     const pct = (v) => Math.max(0, Math.min(100, ((v - lo) / (hi - lo)) * 100));
     $('#meter-bar').style.width = pct(detector.lastDb) + '%';
@@ -222,13 +222,46 @@ async function startNight() {
 
   $('#night').hidden = false;
   updateNight();
+  oled.start();
 }
+
+// Natskærm optimeret til OLED (fx Samsung Galaxy): fuldskærm, sort, lille dæmpet ur
+// der flytter sig, så intet brænder ind. Tryk viser status i 20 sek.
+const oled = {
+  timer: null, mover: null,
+  start() {
+    const el = $('#night');
+    document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => {});
+    el.onclick = (ev) => { if (ev.target.id !== 'btn-stop') this.wake(); };
+    this.wake();
+    this.mover = setInterval(() => this.move(), 60000);
+  },
+  wake() {
+    const el = $('#night');
+    el.classList.remove('deep');
+    $('#night-clock').style.left = $('#night-clock').style.top = '';
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => { el.classList.add('deep'); this.move(); }, 20000);
+  },
+  move() {
+    const c = $('#night-clock');
+    if (!$('#night').classList.contains('deep')) return;
+    c.style.left = 10 + Math.random() * 50 + '%';
+    c.style.top = 10 + Math.random() * 70 + '%';
+  },
+  stop() {
+    clearTimeout(this.timer); clearInterval(this.mover);
+    $('#night').classList.remove('deep');
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  },
+};
 
 $('#btn-start').onclick = () => startNight();
 $('#btn-stop').onclick = async () => {
   if (!rec) return;
   const s = await rec.stop();
   rec = null;
+  oled.stop();
   $('#night').hidden = true;
   openReport(s.id);
 };
