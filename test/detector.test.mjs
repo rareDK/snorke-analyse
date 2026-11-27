@@ -43,8 +43,9 @@ function makeNight(sec) {
 }
 
 const { x, truth } = makeNight(190);
+const pauses = [];
 const events = [];
-const det = new SnoreDetector({ onEvent: (e) => events.push(e) });
+const det = new SnoreDetector({ onEvent: (e) => events.push(e), onPause: (p) => pauses.push(p) });
 const p = new Proc();
 let frames = 0, pcmSamples = 0, outRate = 0;
 p.onMsg = (m) => {
@@ -71,4 +72,39 @@ const snoreHits = events.filter((e) => e.isSnore && label(e) === 'snore').length
 const falsePos = events.filter((e) => e.isSnore && label(e) !== 'snore').length;
 console.log({ snoreHits, falsePos });
 if (snoreHits < 27 || falsePos > 0) { console.error('FEJL'); process.exit(1); }
-console.log('OK');
+if (pauses.length) { console.error('FEJL: pauser i nat uden apnø', pauses); process.exit(1); }
+console.log('OK snork');
+
+// ---- Scenarie 2: apnø-mønster ----
+// snork hvert 4. s, så 20 s stilhed + gisp, snork igen, 6 s pause (skal IKKE tælle),
+// snork, til sidst stilhed i 3 min (snorken stopper – skal IKKE tælle).
+function apneaNight() {
+  const sec = 330, y = new Float32Array(sec * SR);
+  for (let i = 0; i < y.length; i++) y[i] = rnd() * 0.002;
+  const put = (t0, dur, fn) => {
+    const a = Math.floor(t0 * SR), b = Math.min(y.length, Math.floor((t0 + dur) * SR));
+    for (let i = a; i < b; i++) { const t = (i - a) / SR; y[i] += Math.sin((Math.PI * t) / dur) * fn(t); }
+  };
+  const snore = (t0) => put(t0, 1.2, (t) => 0.08 * (Math.sin(2 * Math.PI * 95 * t) + 0.5 * Math.sin(4 * Math.PI * 95 * t)));
+  const gasp = (t0) => put(t0, 0.9, (t) => 0.25 * (Math.sin(2 * Math.PI * 110 * t) + 0.4 * Math.sin(4 * Math.PI * 110 * t)) + 0.05 * rnd());
+  let t = 5;
+  for (let k = 0; k < 6; k++, t += 4) snore(t);   // 5..25
+  t += 20 - 4; gasp(t); t += 4;                   // pause ~ 20 s, gisp
+  for (let k = 0; k < 6; k++, t += 4) snore(t);
+  t += 2; for (let k = 0; k < 6; k++, t += 4) snore(t); // 6 s pause
+  t += 30 - 4; gasp(t); t += 4;                   // pause ~ 30 s
+  for (let k = 0; k < 6; k++, t += 4) snore(t);
+  // derefter stilhed til slut (> 120 s)
+  return y;
+}
+const y = apneaNight();
+const p2 = [], e2 = [];
+const det2 = new SnoreDetector({ onEvent: (e) => e2.push(e), onPause: (p) => p2.push(p) });
+const proc2 = new Proc();
+proc2.onMsg = (m) => m.type === 'frame' && det2.push(m);
+for (let i = 0; i < y.length; i += 128) proc2.process([[y.subarray(i, i + 128)]]);
+console.log('pauser:', p2.map((p) => `${p.start.toFixed(1)}s +${p.dur.toFixed(1)}s ${p.strong ? 'tydelig' : 'svag'}`));
+if (p2.length !== 2 || !p2.every((p) => p.strong) || Math.abs(p2[0].dur - 19.2) > 1.5 || Math.abs(p2[1].dur - 29.2) > 1.5) {
+  console.error('FEJL: forventede 2 tydelige pauser på ca. 19 og 29 s'); process.exit(1);
+}
+console.log('OK pauser');

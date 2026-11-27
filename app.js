@@ -96,60 +96,69 @@ async function startNight() {
     minutes: [], // pr. minut: { n, sumDb, maxDb, snoreSec, snoreN, otherN }
     events: [],  // { t, d, p, s } t=sek fra start, d=varighed, p=dB over baggrund, s=snork
     gaps: [],    // perioder hvor lyden var afbrudt { at, sec }
+    pauses: [],  // mulige vejrtrækningspauser { t, d, r, strong } t=start, d=varighed, r=dB på gispet
     floorDb: null,
   };
   const outRate = Math.round(ctx.sampleRate / Math.max(1, Math.round(ctx.sampleRate / 16000)));
-  const ring = []; // { t, pcm } – sidste ~10 sek lyd
-  const clipIndex = []; // { id, p, s, label }
+  const ring = []; // { t, pcm } – sidste ~50 sek lyd (så hele pauser kan gemmes)
+  const clipIndex = []; // { id, p, kind }
+  const LIMITS = { snore: 100, other: 40, pause: 60 };
   let audioSec = 0;
 
   const detector = new SnoreDetector({
     sensitivity: session.sensitivity,
     onEvent: (e) => onEvent(e),
+    onPause: (p) => onPause(p),
   });
 
   function minute(i) {
-    return (session.minutes[i] ||= { n: 0, sumDb: 0, maxDb: -140, snoreSec: 0, snoreN: 0, otherN: 0 });
+    return (session.minutes[i] ||= { n: 0, sumDb: 0, maxDb: -140, snoreSec: 0, snoreN: 0, otherN: 0, pauseN: 0 });
   }
 
   function onEvent(e) {
     session.events.push({ t: +e.start.toFixed(2), d: +e.dur.toFixed(2), p: +e.peakRel.toFixed(1), s: e.isSnore ? 1 : 0 });
     const m = minute(Math.floor(e.start / 60));
     if (e.isSnore) { m.snoreSec += e.dur; m.snoreN++; } else m.otherN++;
-    if (settings.keepClips) saveClip(e);
+    if (settings.keepClips) saveClip({ kind: e.isSnore ? 'snore' : 'other', a: e.start - 0.4, b: e.end + 0.25, t: e.start, d: e.dur, p: e.peakRel });
+  }
+
+  function onPause(p) {
+    session.pauses.push({ t: +p.start.toFixed(1), d: +p.dur.toFixed(1), r: +p.recoveryPeak.toFixed(1), strong: p.strong ? 1 : 0 });
+    minute(Math.floor(p.start / 60)).pauseN++;
+    // Klip: lidt snorken før, hele stilheden og gispet (højst 45 s)
+    if (settings.keepClips) saveClip({ kind: 'pause', a: Math.max(p.start - 3, p.recoveryEnd - 45), b: p.recoveryEnd + 0.25, t: p.start, d: p.dur, p: p.recoveryPeak, strong: p.strong });
   }
 
   async function saveClip(e) {
-    const a = e.start - 0.4, b = e.end + 0.25;
+    const { a, b } = e;
     const parts = ring.filter((r) => r.t >= a && r.t - 0.05 <= b).map((r) => r.pcm);
     if (!parts.length) return;
     const len = parts.reduce((n, p) => n + p.length, 0);
     const pcm = new Float32Array(len); let o = 0;
     for (const p of parts) { pcm.set(p, o); o += p.length; }
     const clip = {
-      id: `${session.id}-${Math.round(e.start * 100)}`, sessionId: session.id,
-      t: e.start, d: e.dur, p: e.peakRel, s: e.isSnore, label: null,
+      id: `${session.id}-${e.kind}-${Math.round(e.t * 100)}`, sessionId: session.id,
+      kind: e.kind, t: e.t, d: e.d, p: e.p, s: e.kind === 'snore', strong: !!e.strong, label: null,
       blob: wav(pcm, outRate),
     };
-    // Begræns antal: behold de kraftigste
-    const limit = e.isSnore ? 100 : 40;
-    const same = clipIndex.filter((c) => c.s === e.isSnore);
-    if (same.length >= limit) {
-      const weakest = same.reduce((x, y) => (y.p < x.p ? y : x));
-      if (weakest.p >= clip.p) return;
+    // Begræns antal: behold de kraftigste (for pauser: de længste)
+    const score = (c) => (c.kind === 'pause' ? c.d : c.p);
+    const same = clipIndex.filter((c) => c.kind === e.kind);
+    if (same.length >= LIMITS[e.kind]) {
+      const weakest = same.reduce((x, y) => (score(y) < score(x) ? y : x));
+      if (score(weakest) >= score(clip)) return;
       clipIndex.splice(clipIndex.indexOf(weakest), 1);
       del('clips', weakest.id).catch(() => {});
     }
-    clipIndex.push({ id: clip.id, p: clip.p, s: clip.s });
+    clipIndex.push({ id: clip.id, p: clip.p, d: clip.d, kind: clip.kind });
     put('clips', clip).catch((err) => console.warn('Klip ikke gemt', err));
   }
-
   node.port.onmessage = ({ data }) => {
     if (data.type !== 'frame') return;
     audioSec += 0.05;
     detector.push(data);
     ring.push({ t: detector.t - 0.05, pcm: data.pcm });
-    while (ring.length && ring[0].t < detector.t - 10) ring.shift();
+    while (ring.length && ring[0].t < detector.t - 50) ring.shift();
     if (detector.floor !== null) {
       const m = minute(Math.floor(detector.t / 60));
       m.n++; m.sumDb += detector.lastDb; if (detector.lastDb > m.maxDb) m.maxDb = detector.lastDb;
@@ -183,7 +192,7 @@ async function startNight() {
     $('#night-sub').textContent = detector.floor === null ? 'Kalibrerer… vær stille et øjeblik'
       : `Optager siden ${clock(startedAt)} · ${dur(audioSec)}`;
     $('#night-stats').textContent = detector.floor === null ? '' :
-      `${snores.length} snork · ${dur(snores.reduce((n, e) => n + e.d, 0))} snorken`;
+      `${snores.length} snork · ${session.pauses.length} mulige pauser`;
     $('#night-warn').textContent = session.gaps.length
       ? `Optagelsen har været afbrudt ${session.gaps.length} gang(e). Lad skærmen være tændt og appen åben.` : '';
   }
@@ -234,7 +243,14 @@ function summarize(s) {
   const activeMin = Math.min(Math.ceil(total / 60), s.minutes.filter((m) => m && m.snoreN >= 3).length);
   const peak = snores.reduce((x, e) => Math.max(x, e.p), 0);
   const gapSec = (s.gaps || []).reduce((n, g) => n + g.sec, 0);
-  return { total, snores: snores.length, snoreSec, perHour: snores.length / hours, activeMin, pct: Math.min(100, (activeMin * 60 / total) * 100), peak, gapSec };
+  const pauses = s.pauses || [];
+  const strong = pauses.filter((p) => p.strong);
+  const pauseInfo = {
+    pauses: pauses.length, strong: strong.length,
+    strongPerHour: strong.length / hours,
+    longest: pauses.reduce((x, p) => Math.max(x, p.d), 0),
+  };
+  return { ...pauseInfo, total, snores: snores.length, snoreSec, perHour: snores.length / hours, activeMin, pct: Math.min(100, (activeMin * 60 / total) * 100), peak, gapSec };
 }
 
 function drawChart(canvas, s) {
@@ -278,6 +294,12 @@ function drawChart(canvas, s) {
     }
     g.stroke();
   }
+  // røde streger: mulige pauser
+  for (const p of s.pauses || []) {
+    const x = padL + (p.t / 60 / mins) * w;
+    g.fillStyle = p.strong ? col('--bad') : 'rgba(255,107,107,.45)';
+    g.fillRect(x - 1, 8, 2, 10);
+  }
   // tidsakse
   g.fillStyle = col('--muted');
   const ticks = Math.min(6, nb);
@@ -289,13 +311,34 @@ function drawChart(canvas, s) {
   }
 }
 
+function pauseCard(sum) {
+  const rate = sum.strongPerHour;
+  const level = sum.total < 3 * 3600 ? { cls: '', txt: 'Optag mindst 3–4 timer, før tallet siger noget.' }
+    : rate < 5 ? { cls: 'ok', txt: 'Få tydelige pauser. Det taler imod udtalt søvnapnø, men udelukker det ikke – appen ser kun pauser midt i snorken.' }
+    : rate < 15 ? { cls: 'warn', txt: 'En del tydelige pauser. Lyt til klippene, og tal med din læge om en søvnregistrering.' }
+    : { cls: 'bad', txt: 'Mange tydelige pauser. Tal med din læge om en søvnregistrering – særligt hvis du også er træt om dagen.' };
+  return `<div class="card">
+    <h3>Mulige vejrtrækningspauser</h3>
+    <div class="grid">
+      <div class="stat"><b>${rate.toFixed(1)}</b><span>Tydelige pr. time</span></div>
+      <div class="stat"><b>${sum.strong}<small class="muted"> / ${sum.pauses}</small></b><span>Tydelige / alle</span></div>
+      <div class="stat"><b>${Math.round(sum.longest)} s</b><span>Længste pause</span></div>
+    </div>
+    <div class="note ${level.cls}">${level.txt}</div>
+    <p class="muted small">En pause er ≥ 10 s stilhed midt i snorken. "Tydelig" = den slutter med et gisp/snøft, der er kraftigere end dine almindelige snork. Det er et fingerpeg, ikke en diagnose – kun en søvnregistrering med iltmåling kan vise søvnapnø.</p>
+  </div>`;
+}
+
 async function openReport(id) {
   const s = await get('sessions', id);
   if (!s) return show('home');
   const clips = (await clipsFor(id)).sort((a, b) => a.t - b.t);
   const sum = summarize(s);
-  const labeled = clips.filter((c) => c.label !== null);
-  const agree = labeled.filter((c) => c.label === c.s).length;
+  clips.forEach((c) => (c.kind ||= c.s ? 'snore' : 'other'));
+  // For pauser betyder ✓ "ja, lyder som stop i vejrtrækningen" – detektoren mente ja
+  const said = (c) => (c.kind === 'pause' ? true : c.s);
+  const labeled = clips.filter((c) => c.label !== null && c.label !== undefined);
+  const agree = labeled.filter((c) => c.label === said(c)).length;
 
   $('#report').innerHTML = `
     <div class="card">
@@ -309,10 +352,17 @@ async function openReport(id) {
       </div>
       ${sum.gapSec > 60 ? `<div class="note">Optagelsen var afbrudt i ca. ${dur(sum.gapSec)}. Tallene dækker kun den tid, der blev optaget.</div>` : ''}
       <canvas id="chart"></canvas>
-      <div class="legend"><span><i style="background:var(--snore)"></i>Snorken</span><span><i style="background:var(--accent)"></i>Lydniveau</span></div>
+      <div class="legend"><span><i style="background:var(--snore)"></i>Snorken</span><span><i style="background:var(--accent)"></i>Lydniveau</span><span><i style="background:var(--bad)"></i>Mulig pause</span></div>
     </div>
+    ${pauseCard(sum)}
     <div class="card">
       <h3>Lydklip (${clips.length})</h3>
+      <div class="row filters">
+        <button class="btn sel" data-f="all">Alle</button>
+        <button class="btn" data-f="pause">Pauser</button>
+        <button class="btn" data-f="snore">Snork</button>
+        <button class="btn" data-f="other">Andet</button>
+      </div>
       <p class="muted small">Lyt og marker om det var snorken. ${labeled.length ? `Detektoren havde ret i ${agree} af ${labeled.length} markerede.` : 'Dine markeringer viser, om følsomheden skal justeres.'}</p>
       <div id="clips">${clips.length ? '' : '<p class="muted small">Ingen klip gemt.</p>'}</div>
     </div>
@@ -327,10 +377,14 @@ async function openReport(id) {
   for (const c of clips) {
     const el = document.createElement('div');
     el.className = 'clip';
+    el.dataset.kind = c.kind;
+    const tag = c.kind === 'pause' ? `<span class="tag pause">pause ${Math.round(c.d)} s${c.strong ? ' + gisp' : ''}</span>`
+      : `<span class="tag ${c.s ? 'snore' : ''}">${c.s ? 'snork' : 'anden lyd'}</span>`;
+    const info = c.kind === 'pause' ? 'Snorken → stilhed → genoptagelse' : `${c.d.toFixed(1)} s · ${Math.round(c.p)} dB`;
     el.innerHTML = `
       <button class="icon play" aria-label="Afspil">▶</button>
-      <div class="meta">${clock(s.startedAt + c.t * 1000)} <span class="tag ${c.s ? 'snore' : ''}">${c.s ? 'snork' : 'anden lyd'}</span>
-        <small>${c.d.toFixed(1)} s · ${Math.round(c.p)} dB</small></div>
+      <div class="meta">${clock(s.startedAt + c.t * 1000)} ${tag}
+        <small>${info}</small></div>
       <button class="icon yes ${c.label === true ? 'on' : ''}" aria-label="Snorken">✓</button>
       <button class="icon no ${c.label === false ? 'on' : ''}" aria-label="Ikke snorken">✗</button>`;
     const url = URL.createObjectURL(c.blob); urls.push(url);
@@ -348,6 +402,11 @@ async function openReport(id) {
     el.querySelector('.no').onclick = () => setLabel(false);
     list.appendChild(el);
   }
+
+  document.querySelectorAll('.filters .btn').forEach((b) => (b.onclick = () => {
+    document.querySelectorAll('.filters .btn').forEach((x) => x.classList.toggle('sel', x === b));
+    list.querySelectorAll('.clip').forEach((el) => (el.hidden = b.dataset.f !== 'all' && el.dataset.kind !== b.dataset.f));
+  }));
 
   $('#btn-export').onclick = () => {
     const a = document.createElement('a');
@@ -379,7 +438,7 @@ async function renderHistory() {
     const card = document.createElement('div');
     card.className = 'card hist';
     card.innerHTML = `<div><b>${esc(dateLabel(s.startedAt))}</b><div class="muted small">${dur(sum.total)} · ${Math.round(sum.perHour)} snork/t</div></div>
-      <div style="text-align:right"><b style="color:var(--snore)">${Math.round(sum.pct)} %</b><div class="muted small">snorketid</div></div>`;
+      <div style="text-align:right"><b style="color:var(--snore)">${Math.round(sum.pct)} %</b><div class="muted small">snorketid · ${sum.strongPerHour.toFixed(1)} pauser/t</div></div>`;
     card.onclick = () => openReport(s.id);
     el.appendChild(card);
   }

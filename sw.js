@@ -1,5 +1,5 @@
 // Offline-cache. Hæv versionen ved hver ændring, så telefonen henter nye filer.
-const CACHE = 'snorke-v1';
+const CACHE = 'snorke-v2';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'detector.js', 'worklet.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {

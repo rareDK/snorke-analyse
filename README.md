@@ -14,6 +14,15 @@ Web-app (PWA) der optager lyden om natten, finder snorken og viser en rapport. A
 - En hændelse tæller som snork, hvis den varer 0,25–4 s, og mindst 45 % af energien ligger under 450 Hz. Sus, bank, bipper og lange lyde (> 6 s) frasorteres.
 - Browserens støjreduktion og automatiske lydstyrke er slået fra, da de ellers fjerner netop snorken.
 
+## Mulige vejrtrækningspauser (apnø-mønster)
+Appen leder efter det klassiske mønster: snorken → **mindst 10 s stilhed** → gisp/snøft eller snorken igen.
+- Der skal være mindst 3 snork inden for 45 s før stilheden.
+- Stilhed over 120 s tælles ikke (så er snorken bare stoppet).
+- **Tydelig** pause: den slutter med en lyd på 0,3–6 s, der er mindst 3 dB kraftigere end de typiske snork lige før. Stilhed der slutter med svag raslen (fx en vending) tælles ikke.
+- Rapporten viser tydelige pauser pr. time, længste pause, røde markeringer på grafen og lydklip af hver pause (op til 45 s), så du selv kan lytte.
+
+Vejledende niveauer (tydelige pauser pr. time, efter mindst 3 timers optagelse): under 5 = få, 5–15 = en del, over 15 = mange. Det er **ikke** et AHI-tal og ikke en diagnose: appen kan ikke måle ilt og ser kun pauser midt i snorken. Ved mange pauser eller træthed om dagen: bed lægen om en søvnregistrering.
+
 ## Begrænsninger
 - Android kan sætte browseren på pause, hvis skærmen slukker. Derfor bruges Wake Lock, og appen registrerer afbrydelser og viser dem i rapporten.
 - dB er relative til baggrundsstøjen i rummet, ikke kalibrerede dB(A).
