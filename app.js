@@ -1,0 +1,412 @@
+import { SnoreDetector } from './detector.js';
+
+// ---------- Indstillinger ----------
+const settings = {
+  get sensitivity() { return +(localStorage.getItem('sens') || 10); },
+  set sensitivity(v) { localStorage.setItem('sens', v); },
+  get keepClips() { return localStorage.getItem('keepClips') !== '0'; },
+  set keepClips(v) { localStorage.setItem('keepClips', v ? '1' : '0'); },
+};
+
+// ---------- IndexedDB ----------
+const dbp = new Promise((res, rej) => {
+  const r = indexedDB.open('snorke', 1);
+  r.onupgradeneeded = () => {
+    const d = r.result;
+    d.createObjectStore('sessions', { keyPath: 'id' });
+    d.createObjectStore('clips', { keyPath: 'id' }).createIndex('session', 'sessionId');
+  };
+  r.onsuccess = () => res(r.result);
+  r.onerror = () => rej(r.error);
+});
+async function tx(store, mode, fn) {
+  const d = await dbp;
+  return new Promise((res, rej) => {
+    const t = d.transaction(store, mode);
+    const out = fn(t.objectStore(store));
+    t.oncomplete = () => res(out && 'result' in out ? out.result : out);
+    t.onerror = () => rej(t.error);
+  });
+}
+const put = (s, v) => tx(s, 'readwrite', (st) => st.put(v));
+const del = (s, k) => tx(s, 'readwrite', (st) => st.delete(k));
+const get = (s, k) => tx(s, 'readonly', (st) => st.get(k));
+const all = (s) => tx(s, 'readonly', (st) => st.getAll());
+const clipsFor = (id) => tx('clips', 'readonly', (st) => st.index('session').getAll(id));
+
+// ---------- Hjælpere ----------
+const $ = (s) => document.querySelector(s);
+const pad = (n) => String(n).padStart(2, '0');
+const clock = (ms) => { const d = new Date(ms); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+const dur = (sec) => { const m = Math.round(sec / 60); return m >= 60 ? `${Math.floor(m / 60)} t ${m % 60} min` : `${m} min`; };
+const dateLabel = (ms) => new Date(ms).toLocaleDateString('da-DK', { weekday: 'short', day: 'numeric', month: 'short' });
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+function wav(samples, rate) {
+  const buf = new ArrayBuffer(44 + samples.length * 2), v = new DataView(buf);
+  const w = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  w(0, 'RIFF'); v.setUint32(4, 36 + samples.length * 2, true); w(8, 'WAVEfmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  w(36, 'data'); v.setUint32(40, samples.length * 2, true);
+  // Normaliser så svage klip kan høres
+  let peak = 1e-4; for (const s of samples) peak = Math.max(peak, Math.abs(s));
+  const g = Math.min(20, 0.9 / peak);
+  samples.forEach((s, i) => v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, s * g)) * 32767, true));
+  return new Blob([buf], { type: 'audio/wav' });
+}
+
+// ---------- Navigation ----------
+function show(view) {
+  document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${view}`));
+  document.querySelectorAll('nav button').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
+  if (view === 'history') renderHistory();
+  if (view === 'settings') renderSettings();
+  scrollTo(0, 0);
+}
+document.querySelectorAll('nav button').forEach((b) => (b.onclick = () => show(b.dataset.view)));
+
+// ---------- Optagelse ----------
+let rec = null;
+
+async function startNight() {
+  const msg = $('#start-msg');
+  msg.textContent = '';
+  if (!navigator.mediaDevices?.getUserMedia) { msg.textContent = 'Browseren understøtter ikke mikrofon. Brug Chrome via https.'; return; }
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 },
+    });
+  } catch (e) {
+    msg.textContent = 'Fik ikke adgang til mikrofonen: ' + e.message;
+    return;
+  }
+  const ctx = new AudioContext();
+  await ctx.audioWorklet.addModule('worklet.js');
+  const node = new AudioWorkletNode(ctx, 'snore-features');
+  const silent = ctx.createGain(); silent.gain.value = 0;
+  ctx.createMediaStreamSource(stream).connect(node);
+  node.connect(silent).connect(ctx.destination);
+
+  const startedAt = Date.now();
+  const session = {
+    id: startedAt, startedAt, endedAt: null,
+    sensitivity: settings.sensitivity,
+    minutes: [], // pr. minut: { n, sumDb, maxDb, snoreSec, snoreN, otherN }
+    events: [],  // { t, d, p, s } t=sek fra start, d=varighed, p=dB over baggrund, s=snork
+    gaps: [],    // perioder hvor lyden var afbrudt { at, sec }
+    floorDb: null,
+  };
+  const outRate = Math.round(ctx.sampleRate / Math.max(1, Math.round(ctx.sampleRate / 16000)));
+  const ring = []; // { t, pcm } – sidste ~10 sek lyd
+  const clipIndex = []; // { id, p, s, label }
+  let audioSec = 0;
+
+  const detector = new SnoreDetector({
+    sensitivity: session.sensitivity,
+    onEvent: (e) => onEvent(e),
+  });
+
+  function minute(i) {
+    return (session.minutes[i] ||= { n: 0, sumDb: 0, maxDb: -140, snoreSec: 0, snoreN: 0, otherN: 0 });
+  }
+
+  function onEvent(e) {
+    session.events.push({ t: +e.start.toFixed(2), d: +e.dur.toFixed(2), p: +e.peakRel.toFixed(1), s: e.isSnore ? 1 : 0 });
+    const m = minute(Math.floor(e.start / 60));
+    if (e.isSnore) { m.snoreSec += e.dur; m.snoreN++; } else m.otherN++;
+    if (settings.keepClips) saveClip(e);
+  }
+
+  async function saveClip(e) {
+    const a = e.start - 0.4, b = e.end + 0.25;
+    const parts = ring.filter((r) => r.t >= a && r.t - 0.05 <= b).map((r) => r.pcm);
+    if (!parts.length) return;
+    const len = parts.reduce((n, p) => n + p.length, 0);
+    const pcm = new Float32Array(len); let o = 0;
+    for (const p of parts) { pcm.set(p, o); o += p.length; }
+    const clip = {
+      id: `${session.id}-${Math.round(e.start * 100)}`, sessionId: session.id,
+      t: e.start, d: e.dur, p: e.peakRel, s: e.isSnore, label: null,
+      blob: wav(pcm, outRate),
+    };
+    // Begræns antal: behold de kraftigste
+    const limit = e.isSnore ? 100 : 40;
+    const same = clipIndex.filter((c) => c.s === e.isSnore);
+    if (same.length >= limit) {
+      const weakest = same.reduce((x, y) => (y.p < x.p ? y : x));
+      if (weakest.p >= clip.p) return;
+      clipIndex.splice(clipIndex.indexOf(weakest), 1);
+      del('clips', weakest.id).catch(() => {});
+    }
+    clipIndex.push({ id: clip.id, p: clip.p, s: clip.s });
+    put('clips', clip).catch((err) => console.warn('Klip ikke gemt', err));
+  }
+
+  node.port.onmessage = ({ data }) => {
+    if (data.type !== 'frame') return;
+    audioSec += 0.05;
+    detector.push(data);
+    ring.push({ t: detector.t - 0.05, pcm: data.pcm });
+    while (ring.length && ring[0].t < detector.t - 10) ring.shift();
+    if (detector.floor !== null) {
+      const m = minute(Math.floor(detector.t / 60));
+      m.n++; m.sumDb += detector.lastDb; if (detector.lastDb > m.maxDb) m.maxDb = detector.lastDb;
+    }
+  };
+
+  // Hold skærmen tændt – Android kan ellers stoppe mikrofonen
+  let wakeLock = null;
+  const lock = async () => { try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {} };
+  await lock();
+  const onVis = () => { if (document.visibilityState === 'visible') { lock(); ctx.resume(); } };
+  document.addEventListener('visibilitychange', onVis);
+
+  // Tjek om lyden er gået i stå (fx hvis browseren blev sat på pause)
+  let lastWall = Date.now(), lastAudio = 0;
+  const tick = setInterval(() => {
+    const now = Date.now();
+    const wallDelta = (now - lastWall) / 1000, audioDelta = audioSec - lastAudio;
+    if (wallDelta - audioDelta > 20) session.gaps.push({ at: lastAudio, sec: Math.round(wallDelta - audioDelta) });
+    lastWall = now; lastAudio = audioSec;
+    if (ctx.state === 'suspended') ctx.resume();
+    updateNight();
+  }, 5000);
+  const autosave = setInterval(() => { session.floorDb = detector.floor; put('sessions', snapshot()); }, 60000);
+
+  const snapshot = () => ({ ...session, minutes: Array.from(session.minutes, (m) => m || null), endedAt: session.endedAt || Date.now(), audioSec });
+
+  function updateNight() {
+    $('#night-clock').textContent = clock(Date.now());
+    const snores = session.events.filter((e) => e.s);
+    $('#night-sub').textContent = detector.floor === null ? 'Kalibrerer… vær stille et øjeblik'
+      : `Optager siden ${clock(startedAt)} · ${dur(audioSec)}`;
+    $('#night-stats').textContent = detector.floor === null ? '' :
+      `${snores.length} snork · ${dur(snores.reduce((n, e) => n + e.d, 0))} snorken`;
+    $('#night-warn').textContent = session.gaps.length
+      ? `Optagelsen har været afbrudt ${session.gaps.length} gang(e). Lad skærmen være tændt og appen åben.` : '';
+  }
+  const meter = setInterval(() => {
+    if (detector.floor === null) return;
+    const lo = detector.floor - 10, hi = detector.floor + 40;
+    const pct = (v) => Math.max(0, Math.min(100, ((v - lo) / (hi - lo)) * 100));
+    $('#meter-bar').style.width = pct(detector.lastDb) + '%';
+    $('#meter-thr').style.left = pct(detector.floor + detector.sensitivity) + '%';
+  }, 200);
+
+  rec = {
+    async stop() {
+      clearInterval(tick); clearInterval(autosave); clearInterval(meter);
+      document.removeEventListener('visibilitychange', onVis);
+      if (detector.cur) detector._finish(detector.t);
+      stream.getTracks().forEach((t) => t.stop());
+      await ctx.close();
+      try { await wakeLock?.release(); } catch {}
+      session.endedAt = Date.now();
+      session.floorDb = detector.floor;
+      const s = snapshot();
+      await put('sessions', s);
+      return s;
+    },
+  };
+
+  $('#night').hidden = false;
+  updateNight();
+}
+
+$('#btn-start').onclick = () => startNight();
+$('#btn-stop').onclick = async () => {
+  if (!rec) return;
+  const s = await rec.stop();
+  rec = null;
+  $('#night').hidden = true;
+  openReport(s.id);
+};
+
+// ---------- Analyse ----------
+function summarize(s) {
+  const total = s.audioSec || (s.endedAt - s.startedAt) / 1000;
+  const snores = s.events.filter((e) => e.s);
+  const snoreSec = snores.reduce((n, e) => n + e.d, 0);
+  const hours = Math.max(total / 3600, 1 / 60);
+  // Snorkeperioder: minutter med mindst 3 snork
+  const activeMin = Math.min(Math.ceil(total / 60), s.minutes.filter((m) => m && m.snoreN >= 3).length);
+  const peak = snores.reduce((x, e) => Math.max(x, e.p), 0);
+  const gapSec = (s.gaps || []).reduce((n, g) => n + g.sec, 0);
+  return { total, snores: snores.length, snoreSec, perHour: snores.length / hours, activeMin, pct: Math.min(100, (activeMin * 60 / total) * 100), peak, gapSec };
+}
+
+function drawChart(canvas, s) {
+  const dpr = devicePixelRatio || 1;
+  const W = canvas.clientWidth, H = canvas.clientHeight;
+  canvas.width = W * dpr; canvas.height = H * dpr;
+  const g = canvas.getContext('2d'); g.scale(dpr, dpr);
+  const css = getComputedStyle(document.documentElement);
+  const col = (n) => css.getPropertyValue(n).trim();
+  const padL = 30, padB = 22, w = W - padL - 6, h = H - padB - 8;
+  const mins = Math.max(1, Math.ceil((s.audioSec || 60) / 60));
+  const bucket = mins > 180 ? 10 : mins > 60 ? 5 : 1;
+  const nb = Math.ceil(mins / bucket);
+  g.font = '11px system-ui'; g.fillStyle = col('--muted'); g.strokeStyle = col('--line');
+  // akser
+  for (const p of [0, 50, 100]) {
+    const y = 8 + h - (p / 100) * h;
+    g.beginPath(); g.moveTo(padL, y); g.lineTo(padL + w, y); g.stroke();
+    g.fillText(p + '%', 0, y + 4);
+  }
+  // søjler: andel af tiden med snorken
+  const bw = w / nb;
+  g.fillStyle = col('--snore');
+  for (let b = 0; b < nb; b++) {
+    let sec = 0;
+    for (let i = b * bucket; i < (b + 1) * bucket; i++) sec += s.minutes[i]?.snoreSec || 0;
+    const frac = Math.min(1, sec / (bucket * 60) * 2.5); // ~40 % lyd = konstant snorken
+    if (frac > 0) g.fillRect(padL + b * bw + 0.5, 8 + h - frac * h, Math.max(1, bw - 1), frac * h);
+  }
+  // linje: gennemsnitligt lydniveau over baggrund
+  if (s.floorDb != null) {
+    g.strokeStyle = col('--accent'); g.lineWidth = 1.5; g.beginPath();
+    let first = true;
+    for (let b = 0; b < nb; b++) {
+      let n = 0, sum = 0;
+      for (let i = b * bucket; i < (b + 1) * bucket; i++) { const m = s.minutes[i]; if (m?.n) { n += m.n; sum += m.sumDb; } }
+      if (!n) continue;
+      const rel = Math.max(0, Math.min(30, sum / n - s.floorDb)) / 30;
+      const x = padL + b * bw + bw / 2, y = 8 + h - rel * h;
+      first ? g.moveTo(x, y) : g.lineTo(x, y); first = false;
+    }
+    g.stroke();
+  }
+  // tidsakse
+  g.fillStyle = col('--muted');
+  const ticks = Math.min(6, nb);
+  for (let k = 0; k <= ticks; k++) {
+    const minAt = (k / ticks) * mins;
+    const x = padL + (minAt / mins) * w;
+    const label = clock(s.startedAt + minAt * 60000);
+    g.fillText(label, Math.min(Math.max(padL, x - 14), W - 32), H - 6);
+  }
+}
+
+async function openReport(id) {
+  const s = await get('sessions', id);
+  if (!s) return show('home');
+  const clips = (await clipsFor(id)).sort((a, b) => a.t - b.t);
+  const sum = summarize(s);
+  const labeled = clips.filter((c) => c.label !== null);
+  const agree = labeled.filter((c) => c.label === c.s).length;
+
+  $('#report').innerHTML = `
+    <div class="card">
+      <h2>${esc(dateLabel(s.startedAt))}</h2>
+      <p class="muted small">${clock(s.startedAt)}–${clock(s.endedAt)} · følsomhed ${s.sensitivity} dB</p>
+      <div class="grid">
+        <div class="stat"><b>${dur(sum.total)}</b><span>Optaget</span></div>
+        <div class="stat"><b>${dur(sum.activeMin * 60)}</b><span>Med snorken (${Math.round(sum.pct)} %)</span></div>
+        <div class="stat"><b>${sum.snores}</b><span>Snork i alt · ${Math.round(sum.perHour)} pr. time</span></div>
+        <div class="stat"><b>${Math.round(sum.peak)} dB</b><span>Højeste over baggrund</span></div>
+      </div>
+      ${sum.gapSec > 60 ? `<div class="note">Optagelsen var afbrudt i ca. ${dur(sum.gapSec)}. Tallene dækker kun den tid, der blev optaget.</div>` : ''}
+      <canvas id="chart"></canvas>
+      <div class="legend"><span><i style="background:var(--snore)"></i>Snorken</span><span><i style="background:var(--accent)"></i>Lydniveau</span></div>
+    </div>
+    <div class="card">
+      <h3>Lydklip (${clips.length})</h3>
+      <p class="muted small">Lyt og marker om det var snorken. ${labeled.length ? `Detektoren havde ret i ${agree} af ${labeled.length} markerede.` : 'Dine markeringer viser, om følsomheden skal justeres.'}</p>
+      <div id="clips">${clips.length ? '' : '<p class="muted small">Ingen klip gemt.</p>'}</div>
+    </div>
+    <div class="row">
+      <button class="btn" id="btn-export">Eksportér data (JSON)</button>
+      <button class="btn danger" id="btn-delete">Slet nat</button>
+    </div>`;
+
+  const list = $('#clips');
+  const urls = [];
+  let playing = null;
+  for (const c of clips) {
+    const el = document.createElement('div');
+    el.className = 'clip';
+    el.innerHTML = `
+      <button class="icon play" aria-label="Afspil">▶</button>
+      <div class="meta">${clock(s.startedAt + c.t * 1000)} <span class="tag ${c.s ? 'snore' : ''}">${c.s ? 'snork' : 'anden lyd'}</span>
+        <small>${c.d.toFixed(1)} s · ${Math.round(c.p)} dB</small></div>
+      <button class="icon yes ${c.label === true ? 'on' : ''}" aria-label="Snorken">✓</button>
+      <button class="icon no ${c.label === false ? 'on' : ''}" aria-label="Ikke snorken">✗</button>`;
+    const url = URL.createObjectURL(c.blob); urls.push(url);
+    el.querySelector('.play').onclick = () => {
+      playing?.pause();
+      playing = new Audio(url); playing.play();
+    };
+    const setLabel = async (v) => {
+      c.label = c.label === v ? null : v;
+      await put('clips', c);
+      el.querySelector('.yes').classList.toggle('on', c.label === true);
+      el.querySelector('.no').classList.toggle('on', c.label === false);
+    };
+    el.querySelector('.yes').onclick = () => setLabel(true);
+    el.querySelector('.no').onclick = () => setLabel(false);
+    list.appendChild(el);
+  }
+
+  $('#btn-export').onclick = () => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify({ ...s, summary: sum }, null, 1)], { type: 'application/json' }));
+    a.download = `snorken-${new Date(s.startedAt).toISOString().slice(0, 10)}.json`;
+    a.click();
+  };
+  $('#btn-delete').onclick = async () => {
+    if (!confirm('Slet denne nat og alle lydklip?')) return;
+    for (const c of clips) await del('clips', c.id);
+    await del('sessions', id);
+    urls.forEach(URL.revokeObjectURL);
+    show('history');
+  };
+
+  document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-report'));
+  document.querySelectorAll('nav button').forEach((b) => b.classList.remove('active'));
+  scrollTo(0, 0);
+  requestAnimationFrame(() => drawChart($('#chart'), s));
+}
+
+async function renderHistory() {
+  const sessions = (await all('sessions')).sort((a, b) => b.startedAt - a.startedAt);
+  const el = $('#history-list');
+  if (!sessions.length) { el.innerHTML = '<div class="card muted">Ingen nætter optaget endnu.</div>'; return; }
+  el.innerHTML = '';
+  for (const s of sessions) {
+    const sum = summarize(s);
+    const card = document.createElement('div');
+    card.className = 'card hist';
+    card.innerHTML = `<div><b>${esc(dateLabel(s.startedAt))}</b><div class="muted small">${dur(sum.total)} · ${Math.round(sum.perHour)} snork/t</div></div>
+      <div style="text-align:right"><b style="color:var(--snore)">${Math.round(sum.pct)} %</b><div class="muted small">snorketid</div></div>`;
+    card.onclick = () => openReport(s.id);
+    el.appendChild(card);
+  }
+}
+
+async function renderLastNight() {
+  const sessions = (await all('sessions')).sort((a, b) => b.startedAt - a.startedAt);
+  const s = sessions[0];
+  if (!s) return;
+  const sum = summarize(s);
+  $('#last-night').innerHTML = `<div class="card hist" id="last-card"><div><span class="muted small">Seneste nat</span><br><b>${esc(dateLabel(s.startedAt))}</b></div>
+    <div style="text-align:right"><b style="color:var(--snore)">${dur(sum.activeMin * 60)}</b><div class="muted small">snorken</div></div></div>`;
+  $('#last-card').onclick = () => openReport(s.id);
+}
+
+async function renderSettings() {
+  const r = $('#sens');
+  r.value = settings.sensitivity; $('#sens-val').textContent = r.value + ' dB';
+  r.oninput = () => { settings.sensitivity = r.value; $('#sens-val').textContent = r.value + ' dB'; };
+  const k = $('#keep-clips');
+  k.checked = settings.keepClips; k.onchange = () => (settings.keepClips = k.checked);
+  if (navigator.storage?.estimate) {
+    const e = await navigator.storage.estimate();
+    $('#storage-info').textContent = `Lagerforbrug: ${(e.usage / 1e6).toFixed(1)} MB`;
+  }
+}
+
+renderLastNight();
+navigator.storage?.persist?.();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');

@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="da">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b1020">
+  <title>Snorke-analyse</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <h1>Snorke-analyse</h1>
+    <nav>
+      <button data-view="home" class="active">Nat</button>
+      <button data-view="history">Historik</button>
+      <button data-view="settings">Indstillinger</button>
+    </nav>
+  </header>
+
+  <main>
+    <!-- Start -->
+    <section id="view-home" class="view active">
+      <div class="card hero">
+        <p class="muted">Læg telefonen på natbordet med mikrofonen mod dig, ca. ½–1 m fra hovedet, og sæt den til opladning.</p>
+        <button id="btn-start" class="big">Start nat</button>
+        <p id="start-msg" class="muted small"></p>
+      </div>
+      <div id="last-night"></div>
+    </section>
+
+    <!-- Rapport -->
+    <section id="view-report" class="view">
+      <div id="report"></div>
+    </section>
+
+    <!-- Historik -->
+    <section id="view-history" class="view">
+      <div id="history-list"></div>
+    </section>
+
+    <!-- Indstillinger -->
+    <section id="view-settings" class="view">
+      <div class="card">
+        <label for="sens">Følsomhed: <b id="sens-val"></b></label>
+        <input id="sens" type="range" min="6" max="20" step="1">
+        <p class="muted small">Hvor mange dB over baggrundsstøjen en lyd skal være. Lavere tal = fanger svagere snorken, men også mere støj.</p>
+      </div>
+      <div class="card">
+        <label><input id="keep-clips" type="checkbox"> Gem lydklip af snorken</label>
+        <p class="muted small">Klippene bliver kun på telefonen (IndexedDB). Højst 100 snorkeklip og 40 andre lyde pr. nat.</p>
+      </div>
+      <div class="card">
+        <h3>Om appen</h3>
+        <p class="small">Al optagelse og analyse sker lokalt i browseren. Intet sendes nogen steder hen.</p>
+        <p class="small">Appen er ikke et medicinsk udstyr. Hvis du (eller andre) bemærker vejrtrækningspauser, gisp eller voldsom træthed om dagen, så tal med din læge om søvnapnø.</p>
+        <p class="muted small" id="storage-info"></p>
+      </div>
+    </section>
+  </main>
+
+  <!-- Natskærm -->
+  <div id="night" hidden>
+    <div class="night-clock" id="night-clock">00:00</div>
+    <div class="night-sub" id="night-sub">Kalibrerer…</div>
+    <div class="meter"><div id="meter-bar"></div><div id="meter-thr"></div></div>
+    <div class="night-stats" id="night-stats"></div>
+    <div class="night-warn" id="night-warn"></div>
+    <button id="btn-stop" class="stop">Stop og se resultat</button>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
