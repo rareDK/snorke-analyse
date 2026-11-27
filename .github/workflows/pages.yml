@@ -19,6 +19,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: mkdir _site && cp -r index.html style.css app.js detector.js worklet.js sw.js manifest.webmanifest icons _site/
+      - name: Indsæt build-nummer
+        run: |
+          BUILD="$(git rev-parse --short HEAD) $(TZ=Europe/Copenhagen date +'%d.%m %H:%M')"
+          sed -i "s|__BUILD__|$BUILD|" _site/app.js
+          sed -i "s|__BUILD__|${GITHUB_SHA::7}|" _site/sw.js
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
       - id: d

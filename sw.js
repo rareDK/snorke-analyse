@@ -1,5 +1,5 @@
-// Offline-cache. Hæv versionen ved hver ændring, så telefonen henter nye filer.
-const CACHE = 'snorke-v3';
+// Offline-cache. __BUILD__ udskiftes ved udgivelse, så hver udgivelse får sin egen cache.
+const CACHE = 'snorke-__BUILD__';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'detector.js', 'worklet.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {

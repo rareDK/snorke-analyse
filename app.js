@@ -1,5 +1,10 @@
 import { SnoreDetector } from './detector.js';
 
+// Versionsnummer: hæves ved hver ændring. BUILD udfyldes automatisk ved udgivelse (commit + dato).
+export const VERSION = '1.3.0';
+const BUILD = '__BUILD__';
+document.getElementById('version').textContent = `v${VERSION}` + (BUILD.startsWith('__') ? ' · lokal' : ` · ${BUILD}`);
+
 // ---------- Indstillinger ----------
 const settings = {
   get sensitivity() { return +(localStorage.getItem('sens') || 10); },

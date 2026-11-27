@@ -28,12 +28,21 @@ Vejledende niveauer (tydelige pauser pr. time, efter mindst 3 timers optagelse):
 - dB er relative til baggrundsstøjen i rummet, ikke kalibrerede dB(A).
 - Ikke medicinsk udstyr. Ved vejrtrækningspauser, gisp eller udtalt dagtræthed: tal med lægen om søvnapnø.
 
+## Versioner
+Versionen står øverst i appen, fx `v1.3.0 · b8bbabc 27.11 22:05` (version · commit · udgivelsestidspunkt).
+- **1.3.0** – versionsvisning; automatisk ny offline-cache ved hver udgivelse
+- **1.2.0** – OLED-natskærm (fuldskærm, dæmpet flyttende ur), Samsung-guide
+- **1.1.0** – mulige vejrtrækningspauser (apnø-mønster) med klip og rapport
+- **1.0.0** – optagelse, snorkedetektion, rapport, lydklip, historik
+
+Hæv `VERSION` i `app.js` og tilføj en linje her ved hver ændring.
+
 ## Udvikling
 ```
 python3 -m http.server 8000   # åbn http://localhost:8000
 npm test                      # tester worklet + detektor på syntetisk lyd
 ```
-Mikrofon kræver https (eller localhost). Hæv `CACHE`-versionen i `sw.js` ved ændringer.
+Mikrofon kræver https (eller localhost). Cachen i `sw.js` skifter automatisk ved hver udgivelse.
 
 ## Hosting
 `.github/workflows/pages.yml` udgiver til GitHub Pages ved push til `main`. Pages fra et **privat** repo kræver GitHub Pro/Team; ellers kan mappen hostes på fx Cloudflare Pages eller Netlify (gratis, https).
