@@ -1,7 +1,7 @@
 import { SnoreDetector } from './detector.js';
 
 // Versionsnummer: hæves ved hver ændring. BUILD udfyldes automatisk ved udgivelse (commit + dato).
-export const VERSION = '1.4.0';
+export const VERSION = '1.5.0';
 const BUILD = '__BUILD__';
 document.getElementById('version').textContent = `v${VERSION}` + (BUILD.startsWith('__') ? ' · lokal' : ` · ${BUILD}`);
 
@@ -61,6 +61,44 @@ function wav(samples, rate) {
   return new Blob([buf], { type: 'audio/wav' });
 }
 
+// ---------- Mærker ----------
+const PRESET_TAGS = ['Forkølet / tilstoppet', 'Allergi', 'Alkohol', 'Sent måltid', 'Sidelejet / pude', 'Næseplaster', 'Snorkeskinne', 'Næseskyl', 'Meget træt', 'Sovet alene'];
+const ls = {
+  get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+};
+const allTags = () => [...PRESET_TAGS, ...ls.get('customTags', [])];
+let tonight = new Set(ls.get('tonightTags', []));
+
+function chipRow(container, selected, onToggle) {
+  container.innerHTML = '';
+  for (const t of allTags()) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'chip' + (selected.has(t) ? ' on' : '');
+    b.textContent = t;
+    b.onclick = () => {
+      selected.has(t) ? selected.delete(t) : selected.add(t);
+      b.classList.toggle('on', selected.has(t));
+      onToggle();
+    };
+    container.appendChild(b);
+  }
+}
+function renderTonight() {
+  chipRow($('#tags-tonight'), tonight, () => ls.set('tonightTags', [...tonight]));
+}
+$('#tag-add').onsubmit = (ev) => {
+  ev.preventDefault();
+  const v = $('#tag-new').value.trim();
+  if (!v) return;
+  const custom = ls.get('customTags', []);
+  if (!allTags().includes(v)) ls.set('customTags', [...custom, v]);
+  tonight.add(v); ls.set('tonightTags', [...tonight]);
+  $('#tag-new').value = '';
+  renderTonight();
+};
+
 // ---------- Navigation ----------
 function show(view) {
   document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${view}`));
@@ -98,6 +136,7 @@ async function startNight() {
   const session = {
     id: startedAt, startedAt, endedAt: null,
     sensitivity: settings.sensitivity,
+    tags: [...tonight],
     minutes: [], // pr. minut: { n, sumDb, maxDb, snoreSec, snoreN, otherN }
     events: [],  // { t, d, p, s } t=sek fra start, d=varighed, p=dB over baggrund, s=snork
     gaps: [],    // perioder hvor lyden var afbrudt { at, sec }
@@ -267,6 +306,7 @@ $('#btn-stop').onclick = async () => {
   const s = await rec.stop();
   rec = null;
   oled.stop();
+  tonight = new Set(); ls.set('tonightTags', []); renderTonight();
   $('#night').hidden = true;
   openReport(s.id);
 };
@@ -389,6 +429,7 @@ async function openReport(id) {
         <div class="stat"><b>${Math.round(sum.peak)} dB</b><span>Højeste over baggrund</span></div>
       </div>
       ${sum.gapSec > 60 ? `<div class="note">Optagelsen var afbrudt i ca. ${dur(sum.gapSec)}. Tallene dækker kun den tid, der blev optaget.</div>` : ''}
+      <div id="report-tags" class="chips left"></div>
       <canvas id="chart"></canvas>
       <div class="legend"><span><i style="background:var(--snore)"></i>Snorken</span><span><i style="background:var(--accent)"></i>Lydniveau</span><span><i style="background:var(--bad)"></i>Mulig pause</span></div>
     </div>
@@ -408,6 +449,9 @@ async function openReport(id) {
       <button class="btn" id="btn-export">Eksportér data (JSON)</button>
       <button class="btn danger" id="btn-delete">Slet nat</button>
     </div>`;
+
+  const sel = new Set(s.tags || []);
+  chipRow($('#report-tags'), sel, () => { s.tags = [...sel]; put('sessions', s); });
 
   const list = $('#clips');
   const urls = [];
@@ -470,16 +514,43 @@ async function renderHistory() {
   const sessions = (await all('sessions')).sort((a, b) => b.startedAt - a.startedAt);
   const el = $('#history-list');
   if (!sessions.length) { el.innerHTML = '<div class="card muted">Ingen nætter optaget endnu.</div>'; return; }
+  renderCompare(sessions);
   el.innerHTML = '';
   for (const s of sessions) {
     const sum = summarize(s);
     const card = document.createElement('div');
     card.className = 'card hist';
-    card.innerHTML = `<div><b>${esc(dateLabel(s.startedAt))}</b><div class="muted small">${dur(sum.total)} · ${Math.round(sum.perHour)} snork/t</div></div>
+    const tagHtml = (s.tags || []).map((t) => `<span class="chip small">${esc(t)}</span>`).join('');
+    card.innerHTML = `<div><b>${esc(dateLabel(s.startedAt))}</b><div class="muted small">${dur(sum.total)} · ${Math.round(sum.perHour)} snork/t</div>${tagHtml ? `<div class="chips left">${tagHtml}</div>` : ''}</div>
       <div style="text-align:right"><b style="color:var(--snore)">${Math.round(sum.pct)} %</b><div class="muted small">snorketid · ${sum.strongPerHour.toFixed(1)} pauser/t</div></div>`;
     card.onclick = () => openReport(s.id);
     el.appendChild(card);
   }
+}
+
+// Sammenlign snorketid for nætter med og uden hvert mærke
+function renderCompare(sessions) {
+  const box = $('#compare');
+  const nights = sessions.filter((s) => (s.audioSec || 0) >= 2 * 3600).map((s) => ({ tags: new Set(s.tags || []), pct: summarize(s).pct }));
+  if (nights.length < 2) {
+    box.innerHTML = '<div class="card muted small">Sammenligning af mærker vises, når du har mindst 2 nætter på over 2 timer.</div>';
+    return;
+  }
+  const avg = (a) => a.reduce((n, x) => n + x.pct, 0) / a.length;
+  const rows = [];
+  for (const t of allTags()) {
+    const w = nights.filter((n) => n.tags.has(t)), wo = nights.filter((n) => !n.tags.has(t));
+    if (!w.length || !wo.length) continue;
+    const diff = avg(w) - avg(wo);
+    rows.push({ t, n: w.length, a: avg(w), b: avg(wo), diff });
+  }
+  rows.sort((x, y) => x.diff - y.diff);
+  box.innerHTML = `<div class="card"><h3>Hvad gør en forskel?</h3>
+    ${rows.length ? `<div class="cmp"><span class="h">Mærke (nætter)</span><span class="h num">Med</span><span class="h num">Uden</span>
+    ${rows.map((r) => `<span>${esc(r.t)} <span class="muted">(${r.n})</span></span>
+      <span class="num ${r.diff < -3 ? 'better' : r.diff > 3 ? 'worse' : ''}">${Math.round(r.a)} %</span><span class="num muted">${Math.round(r.b)} %</span>`).join('')}</div>
+    <p class="muted small">Andel af natten med snorken. Grøn = mindre snorken med mærket, rød = mere. Få nætter giver usikre tal – kig efter mønstre over 1–2 uger.</p>`
+    : '<p class="muted small">Sæt mærker på dine nætter for at se forskelle. Et mærke skal både have nætter med og uden.</p>'}</div>`;
 }
 
 async function renderLastNight() {
@@ -505,5 +576,6 @@ async function renderSettings() {
 }
 
 renderLastNight();
+renderTonight();
 navigator.storage?.persist?.();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');

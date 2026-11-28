@@ -24,6 +24,14 @@
     <section id="view-home" class="view active">
       <div class="card hero">
         <p class="muted">Læg telefonen på natbordet med mikrofonen mod dig, ca. ½–1 m fra hovedet, og sæt den til opladning.</p>
+        <div class="tag-pick">
+          <p class="small muted">Hvad gælder i nat? (kan også rettes i morgen)</p>
+          <div id="tags-tonight" class="chips"></div>
+          <form id="tag-add" class="tag-add">
+            <input id="tag-new" maxlength="24" placeholder="Eget mærke, fx «sen kaffe»" autocomplete="off">
+            <button class="btn" type="submit">Tilføj</button>
+          </form>
+        </div>
         <button id="btn-start" class="big">Start nat</button>
         <p id="start-msg" class="muted small"></p>
       </div>
@@ -47,6 +55,7 @@
 
     <!-- Historik -->
     <section id="view-history" class="view">
+      <div id="compare"></div>
       <div id="history-list"></div>
     </section>
 

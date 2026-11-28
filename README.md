@@ -31,6 +31,7 @@ Vejledende niveauer (tydelige pauser pr. time, efter mindst 3 timers optagelse):
 
 ## Versioner
 Versionen står øverst i appen, fx `v1.3.0 · b8bbabc 27.11 22:05` (version · commit · udgivelsestidspunkt).
+- **1.5.0** – mærker pr. nat (forkølet, alkohol, sidelejet, egne m.m.) og sammenligning i historikken
 - **1.4.0** – rettet: pauser tælles kun ved ægte stilhed (ingen andre lyde og ingen svag vejrtrækning i pausen). Nat 1 gik fra 137 til 3 svage pauser
 - **1.3.0** – versionsvisning; automatisk ny offline-cache ved hver udgivelse
 - **1.2.0** – OLED-natskærm (fuldskærm, dæmpet flyttende ur), Samsung-guide
