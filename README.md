@@ -17,6 +17,7 @@ Web-app (PWA) der optager lyden om natten, finder snorken og viser en rapport. A
 ## Mulige vejrtrækningspauser (apnø-mønster)
 Appen leder efter det klassiske mønster: snorken → **mindst 10 s stilhed** → gisp/snøft eller snorken igen.
 - Der skal være mindst 3 snork inden for 45 s før stilheden.
+- Stilheden skal være ægte: ingen andre lyde, og svag lyd (> 4 dB over baggrunden) højst 20 % af tiden. Ellers trækker du vejret stille.
 - Stilhed over 120 s tælles ikke (så er snorken bare stoppet).
 - **Tydelig** pause: den slutter med en lyd på 0,3–6 s, der er mindst 3 dB kraftigere end de typiske snork lige før. Stilhed der slutter med svag raslen (fx en vending) tælles ikke.
 - Rapporten viser tydelige pauser pr. time, længste pause, røde markeringer på grafen og lydklip af hver pause (op til 45 s), så du selv kan lytte.
@@ -30,6 +31,7 @@ Vejledende niveauer (tydelige pauser pr. time, efter mindst 3 timers optagelse):
 
 ## Versioner
 Versionen står øverst i appen, fx `v1.3.0 · b8bbabc 27.11 22:05` (version · commit · udgivelsestidspunkt).
+- **1.4.0** – rettet: pauser tælles kun ved ægte stilhed (ingen andre lyde og ingen svag vejrtrækning i pausen). Nat 1 gik fra 137 til 3 svage pauser
 - **1.3.0** – versionsvisning; automatisk ny offline-cache ved hver udgivelse
 - **1.2.0** – OLED-natskærm (fuldskærm, dæmpet flyttende ur), Samsung-guide
 - **1.1.0** – mulige vejrtrækningspauser (apnø-mønster) med klip og rapport

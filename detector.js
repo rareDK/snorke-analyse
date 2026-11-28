@@ -20,7 +20,9 @@ export const DEFAULTS = {
   minPauseSec: 10,      // stilhed midt i snorken på mindst 10 s
   maxPauseSec: 120,     // længere stilhed = snorken er bare stoppet
   boutWindowSec: 45,    // der skal være snorket lige før pausen …
-  boutMinSnores: 3,     // … mindst så mange gange         // sus og tale har mange nulgennemgange
+  boutMinSnores: 3,     // … mindst så mange gange
+  softDb: 4,            // svag lyd (fx stille vejrtrækning) = mere end 4 dB over baggrunden
+  maxSoftRatio: 0.2,    // høres svag lyd i over 20 % af stilheden, trækker man vejret         // sus og tale har mange nulgennemgange
 };
 
 const db = (x) => 20 * Math.log10(Math.max(x, 1e-7));
@@ -31,6 +33,9 @@ export class SnoreDetector {
     this.onEvent = opts.onEvent || (() => {});
     this.onPause = opts.onPause || (() => {});
     this.recentSnores = []; // { end, peak }
+    this.lastAnyEnd = -1e9; // slut på seneste lyd af enhver slags
+    this.quietN = 0;        // frames siden seneste lyd …
+    this.softN = 0;         // … heraf med svag lyd
     this.t = 0;
     this.floor = null;
     this.calib = [];
@@ -71,6 +76,8 @@ export class SnoreDetector {
         this.gap += frameSec;
         if (this.gap > this.o.maxGapSec) this._finish(this.t - this.gap);
       }
+      this.quietN++;
+      if (d > this.floor + this.o.softDb) this.softN++;
       this._adaptFloor(d);
     }
   }
@@ -111,6 +118,8 @@ export class SnoreDetector {
     const isSnore = durOk && lowOk && (zcrOk || (rhythmic && meanZcr <= o.maxZcr * 1.6));
     const peakRel = peak - this.floor;
     this._checkPause(c.start, end, peakRel, isSnore);
+    this.lastAnyEnd = end;
+    this.quietN = 0; this.softN = 0;
     if (isSnore) {
       this.lastSnoreEnd = end;
       this.recentSnores.push({ end, peak: peakRel });
@@ -137,6 +146,11 @@ export class SnoreDetector {
     const pauseStart = this.lastSnoreEnd;
     const pause = start - pauseStart;
     if (pause < o.minPauseSec || pause > o.maxPauseSec) return;
+    // Der må ikke have været andre lyde (fx vejrtrækning, der ikke lød som snork) siden snorket
+    if (this.lastAnyEnd > pauseStart + 0.01) return;
+    // Og stilheden skal være ægte: ikke svag vejrtrækning lige under tærsklen
+    const softRatio = this.quietN ? this.softN / this.quietN : 0;
+    if (softRatio > o.maxSoftRatio) return;
     const before = this.recentSnores.filter((r) => r.end <= pauseStart + 0.01 && r.end >= pauseStart - o.boutWindowSec);
     if (before.length < o.boutMinSnores) return;
     const peaks = before.map((r) => r.peak).sort((a, b) => a - b);
@@ -145,7 +159,7 @@ export class SnoreDetector {
     const strong = peakRel >= typical + 3 && end - start >= 0.3 && end - start <= 6;
     // En stille periode der ender med fx raslen (svag, ikke snork) er nok bare en vending
     if (!strong && !isSnore) return;
-    this.onPause({ start: pauseStart, end: start, dur: pause, recoveryEnd: end, recoveryPeak: peakRel, typicalPeak: typical, strong, recoveryIsSnore: isSnore });
+    this.onPause({ start: pauseStart, end: start, dur: pause, softRatio, recoveryEnd: end, recoveryPeak: peakRel, typicalPeak: typical, strong, recoveryIsSnore: isSnore });
     // Undgå at samme stilhed tælles to gange
     this.lastSnoreEnd = -1e9;
   }

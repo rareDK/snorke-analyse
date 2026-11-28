@@ -108,3 +108,28 @@ if (p2.length !== 2 || !p2.every((p) => p.strong) || Math.abs(p2[0].dur - 19.2) 
   console.error('FEJL: forventede 2 tydelige pauser på ca. 19 og 29 s'); process.exit(1);
 }
 console.log('OK pauser');
+
+// ---- Scenarie 3: snork → 20 s med vejrtrækning (ikke snork) → gisp. Skal IKKE tælle ----
+function breathingNight(kind) {
+  const y = new Float32Array(90 * SR);
+  for (let i = 0; i < y.length; i++) y[i] = rnd() * 0.002;
+  const put = (t0, dur, fn) => {
+    const a = Math.floor(t0 * SR), b = Math.min(y.length, Math.floor((t0 + dur) * SR));
+    for (let i = a; i < b; i++) { const t = (i - a) / SR; y[i] += Math.sin((Math.PI * t) / dur) * fn(t); }
+  };
+  for (let k = 0; k < 6; k++) put(5 + k * 4, 1.2, (t) => 0.08 * (Math.sin(2 * Math.PI * 95 * t) + 0.5 * Math.sin(4 * Math.PI * 95 * t)));
+  // tydelig vejrtrækning (sus, over tærsklen) eller svag (lige under tærsklen)
+  const amp = kind === 'loud' ? 0.02 : 0.0045;
+  for (let k = 0; k < 5; k++) put(28 + k * 4, 1.5, () => amp * rnd());
+  put(48, 0.9, (t) => 0.25 * Math.sin(2 * Math.PI * 110 * t) + 0.05 * rnd());
+  for (let k = 0; k < 4; k++) put(52 + k * 4, 1.2, (t) => 0.08 * Math.sin(2 * Math.PI * 95 * t));
+  return y;
+}
+for (const kind of ['loud', 'soft']) {
+  const y3 = breathingNight(kind), p3 = [];
+  const d3 = new SnoreDetector({ onPause: (p) => p3.push(p) });
+  const pr3 = new Proc(); pr3.onMsg = (m) => m.type === 'frame' && d3.push(m);
+  for (let i = 0; i < y3.length; i += 128) pr3.process([[y3.subarray(i, i + 128)]]);
+  if (p3.length) { console.error(`FEJL: vejrtrækning (${kind}) talt som pause`, p3); process.exit(1); }
+}
+console.log('OK vejrtrækning er ikke pause');
