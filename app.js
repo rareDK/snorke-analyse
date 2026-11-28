@@ -1,7 +1,7 @@
 import { SnoreDetector, pausesFromEvents, PAUSE_LOGIC } from './detector.js';
 
 // Versionsnummer: hæves ved hver ændring. BUILD udfyldes automatisk ved udgivelse (commit + dato).
-export const VERSION = '1.5.2';
+export const VERSION = '1.6.0';
 const BUILD = '__BUILD__';
 document.getElementById('version').textContent = `v${VERSION}` + (BUILD.startsWith('__') ? ' · lokal' : ` · ${BUILD}`);
 
@@ -147,7 +147,11 @@ async function startNight() {
   const outRate = Math.round(ctx.sampleRate / Math.max(1, Math.round(ctx.sampleRate / 16000)));
   const ring = []; // { t, pcm } – sidste ~50 sek lyd (så hele pauser kan gemmes)
   const clipIndex = []; // { id, p, kind }
-  const LIMITS = { snore: 100, other: 40, pause: 60 };
+  const LIMITS = { snore: 30, other: 40, pause: 60 };
+  // Snork gemmes som perioder på 20 s (så rytmen kan høres), ikke som enkelte snork
+  const PERIOD_SEC = 20;
+  let snorePeriod = null;   // { a, b, p, n } under optagelse
+  let lastPeriodStart = -1e9, lastSnoreAt = -1e9, lastOtherClip = -1e9;
   let audioSec = 0;
 
   const detector = new SnoreDetector({
@@ -164,7 +168,26 @@ async function startNight() {
     session.events.push({ t: +e.start.toFixed(2), d: +e.dur.toFixed(2), p: +e.peakRel.toFixed(1), s: e.isSnore ? 1 : 0 });
     const m = minute(Math.floor(e.start / 60));
     if (e.isSnore) { m.snoreSec += e.dur; m.snoreN++; } else m.otherN++;
-    if (settings.keepClips) saveClip({ kind: e.isSnore ? 'snore' : 'other', a: e.start - 0.4, b: e.end + 0.25, t: e.start, d: e.dur, p: e.peakRel });
+    if (settings.keepClips) {
+      if (e.isSnore) {
+        if (snorePeriod && e.start < snorePeriod.b) { snorePeriod.n++; snorePeriod.p = Math.max(snorePeriod.p, e.peakRel); }
+        else if (!snorePeriod && (e.start - lastSnoreAt > 60 || e.start - lastPeriodStart > 300)) {
+          // ny periode: efter 1 min uden snork, eller hvert 5. min ved vedvarende snorken
+          snorePeriod = { a: e.start - 1, b: e.start - 1 + PERIOD_SEC, p: e.peakRel, n: 1 };
+          lastPeriodStart = e.start;
+        }
+        lastSnoreAt = e.end;
+      } else if (e.dur >= 0.4 && e.start - lastOtherClip > 30) {
+        lastOtherClip = e.start;
+        saveClip({ kind: 'other', a: e.start - 0.4, b: e.end + 0.25, t: e.start, d: e.dur, p: e.peakRel });
+      }
+    }
+  }
+  function flushPeriod(force) {
+    if (!snorePeriod || (!force && detector.t < snorePeriod.b + 0.3)) return;
+    const sp = snorePeriod; snorePeriod = null;
+    const b = Math.min(sp.b, detector.t);
+    saveClip({ kind: 'snore', a: sp.a, b, t: sp.a, d: b - sp.a, p: sp.p, n: sp.n });
   }
 
   function onPause(p) {
@@ -183,7 +206,7 @@ async function startNight() {
     for (const p of parts) { pcm.set(p, o); o += p.length; }
     const clip = {
       id: `${session.id}-${e.kind}-${Math.round(e.t * 100)}`, sessionId: session.id,
-      kind: e.kind, t: e.t, d: e.d, p: e.p, s: e.kind === 'snore', strong: !!e.strong, label: null,
+      kind: e.kind, t: e.t, d: e.d, p: e.p, n: e.n || 0, s: e.kind === 'snore', strong: !!e.strong, label: null,
       blob: wav(pcm, outRate),
     };
     // Begræns antal: behold de kraftigste (for pauser: de længste)
@@ -204,6 +227,7 @@ async function startNight() {
     detector.push(data);
     ring.push({ t: detector.t - 0.05, pcm: data.pcm });
     while (ring.length && ring[0].t < detector.t - 50) ring.shift();
+    flushPeriod(false);
     if (detector.floor !== null) {
       const m = minute(Math.floor(detector.t / 60));
       m.n++; m.sumDb += detector.lastDb; if (detector.lastDb > m.maxDb) m.maxDb = detector.lastDb;
@@ -254,6 +278,7 @@ async function startNight() {
       clearInterval(tick); clearInterval(autosave); clearInterval(meter);
       document.removeEventListener('visibilitychange', onVis);
       if (detector.cur) detector._finish(detector.t);
+      flushPeriod(true);
       stream.getTracks().forEach((t) => t.stop());
       await ctx.close();
       try { await wakeLock?.release(); } catch {}
@@ -481,8 +506,11 @@ async function openReport(id) {
     el.className = 'clip';
     el.dataset.kind = c.kind;
     const tag = c.kind === 'pause' ? `<span class="tag pause">pause ${Math.round(c.d)} s${c.strong ? ' + gisp' : ''}</span>`
+      : c.n ? `<span class="tag snore">snorkeperiode</span>`
       : `<span class="tag ${c.s ? 'snore' : ''}">${c.s ? 'snork' : 'anden lyd'}</span>`;
-    const info = c.kind === 'pause' ? 'Snorken → stilhed → genoptagelse' : `${c.d.toFixed(1)} s · ${Math.round(c.p)} dB`;
+    const info = c.kind === 'pause' ? 'Snorken → stilhed → genoptagelse'
+      : c.n ? `${Math.round(c.d)} s · ${c.n} snork · op til ${Math.round(c.p)} dB`
+      : `${c.d.toFixed(1)} s · ${Math.round(c.p)} dB`;
     el.innerHTML = `
       <button class="icon play" aria-label="Afspil">▶</button>
       <div class="meta">${clock(s.startedAt + c.t * 1000)} ${tag}

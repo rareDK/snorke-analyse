@@ -31,6 +31,7 @@ Vejledende niveauer (tydelige pauser pr. time, efter mindst 3 timers optagelse):
 
 ## Versioner
 Versionen står øverst i appen, fx `v1.3.0 · b8bbabc 27.11 22:05` (version · commit · udgivelsestidspunkt).
+- **1.6.0** – snorken gemmes som 20-sek perioder (ikke klip hvert 4. sek); støjstumper < 0,2 s filtreres; ét snork deles ikke længere i to
 - **1.5.2** – opdateringer slår igennem med det samme (ingen 10-minutters cache); appen genindlæser selv ved ny version
 - **1.5.1** – nætter optaget før 1.4.0 genberegnes automatisk med den rettede pause-logik; forkerte pause-klip fjernes
 - **1.5.0** – mærker pr. nat (forkølet, alkohol, sidelejet, egne m.m.) og sammenligning i historikken

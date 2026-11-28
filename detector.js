@@ -10,7 +10,9 @@ export const DEFAULTS = {
   frameSec: 0.05,
   sensitivity: 10,      // dB over baggrundsstøj før noget tæller som lyd
   calibrationSec: 3,
-  maxGapSec: 0.25,      // pauser kortere end dette samles i samme hændelse
+  maxGapSec: 0.4,       // pauser kortere end dette samles i samme hændelse (ét snork deles ikke)
+  blipSec: 0.2,         // kortere lyde …
+  blipDb: 6,            // … der højst er så mange dB over tærsklen, er støjstumper
   maxEventSec: 6,       // længere lyde er ikke snorken (fx bil, tale)
   minSnoreSec: 0.25,
   maxSnoreSec: 4,
@@ -107,6 +109,12 @@ export class SnoreDetector {
     const dur = Math.max(end - c.start, n * this.o.frameSec);
     const lowRatio = sumSq > 0 ? lowSq / sumSq : 0;
     const meanZcr = zcr / n;
+    // Støjstumper (meget korte og svage) bliver ikke til hændelser. De tæller dog stadig
+    // som lyd, så de ikke kan skjule sig i en "pause".
+    if (!tooLong && dur < this.o.blipSec && peak - this.floor < this.o.sensitivity + this.o.blipDb) {
+      this.lastAnyEnd = end; this.quietN = 0; this.softN = 0;
+      return;
+    }
     const sinceLast = c.start - this.lastSnoreEnd;
     const rhythmic = sinceLast > 1.5 && sinceLast < 10;
 
