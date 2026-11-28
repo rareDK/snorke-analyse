@@ -1,7 +1,7 @@
-import { SnoreDetector } from './detector.js';
+import { SnoreDetector, pausesFromEvents, PAUSE_LOGIC } from './detector.js';
 
 // Versionsnummer: hæves ved hver ændring. BUILD udfyldes automatisk ved udgivelse (commit + dato).
-export const VERSION = '1.5.0';
+export const VERSION = '1.5.1';
 const BUILD = '__BUILD__';
 document.getElementById('version').textContent = `v${VERSION}` + (BUILD.startsWith('__') ? ' · lokal' : ` · ${BUILD}`);
 
@@ -137,6 +137,7 @@ async function startNight() {
     id: startedAt, startedAt, endedAt: null,
     sensitivity: settings.sensitivity,
     tags: [...tonight],
+    pauseLogic: PAUSE_LOGIC,
     minutes: [], // pr. minut: { n, sumDb, maxDb, snoreSec, snoreN, otherN }
     events: [],  // { t, d, p, s } t=sek fra start, d=varighed, p=dB over baggrund, s=snork
     gaps: [],    // perioder hvor lyden var afbrudt { at, sec }
@@ -407,9 +408,28 @@ function pauseCard(sum) {
   </div>`;
 }
 
+// Nætter optaget med ældre version: genberegn pauser og fjern forkerte pause-klip
+async function upgradeSession(s) {
+  if ((s.pauseLogic || 1) >= PAUSE_LOGIC) return s;
+  s.pauses = pausesFromEvents(s.events || []);
+  s.pauseLogic = PAUSE_LOGIC;
+  s.minutes = (s.minutes || []).map((m) => (m ? { ...m, pauseN: 0 } : m));
+  for (const p of s.pauses) { const m = s.minutes[Math.floor(p.t / 60)]; if (m) m.pauseN++; }
+  const keep = new Set(s.pauses.map((p) => Math.round(p.t)));
+  for (const c of await clipsFor(s.id)) {
+    if (c.kind === 'pause' && !keep.has(Math.round(c.t))) await del('clips', c.id);
+  }
+  await put('sessions', s);
+  return s;
+}
+async function upgradeAll() {
+  for (const s of await all('sessions')) await upgradeSession(s);
+}
+
 async function openReport(id) {
-  const s = await get('sessions', id);
+  let s = await get('sessions', id);
   if (!s) return show('home');
+  s = await upgradeSession(s);
   const clips = (await clipsFor(id)).sort((a, b) => a.t - b.t);
   const sum = summarize(s);
   clips.forEach((c) => (c.kind ||= c.s ? 'snore' : 'other'));
@@ -575,7 +595,7 @@ async function renderSettings() {
   }
 }
 
-renderLastNight();
+upgradeAll().then(renderLastNight);
 renderTonight();
 navigator.storage?.persist?.();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');

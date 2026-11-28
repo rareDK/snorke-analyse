@@ -1,7 +1,7 @@
 // Kør: node test/detector.test.mjs
 // Kører den rigtige worklet-kode på syntetisk lyd og tjekker detektoren.
 import { readFileSync } from 'node:fs';
-import { SnoreDetector } from '../detector.js';
+import { SnoreDetector, pausesFromEvents } from '../detector.js';
 
 const SR = 48000;
 let Proc;
@@ -133,3 +133,17 @@ for (const kind of ['loud', 'soft']) {
   if (p3.length) { console.error(`FEJL: vejrtrækning (${kind}) talt som pause`, p3); process.exit(1); }
 }
 console.log('OK vejrtrækning er ikke pause');
+
+// ---- Genberegning fra gemte hændelser skal give samme pauser som live ----
+{
+  const evs = [], live = [];
+  const d4 = new SnoreDetector({ onEvent: (e) => evs.push({ t: e.start, d: e.dur, p: e.peakRel, s: e.isSnore ? 1 : 0 }), onPause: (p) => live.push(p) });
+  const pr4 = new Proc(); pr4.onMsg = (m) => m.type === 'frame' && d4.push(m);
+  for (let i = 0; i < y.length; i += 128) pr4.process([[y.subarray(i, i + 128)]]);
+  const re = pausesFromEvents(evs);
+  // Gammel fejl: "vejrtrækning" (ikke-snork-lyde) i pausen må ikke give pause
+  const fake = [0, 4, 8, 12].map((t) => ({ t, d: 1, p: 30, s: 1 }))
+    .concat([16, 20, 24].map((t) => ({ t, d: 1, p: 15, s: 0 })), [{ t: 28, d: 1, p: 40, s: 0 }]);
+  if (re.length !== live.length || pausesFromEvents(fake).length) { console.error('FEJL genberegning', re, live); process.exit(1); }
+  console.log('OK genberegning');
+}

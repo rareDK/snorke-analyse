@@ -164,3 +164,32 @@ export class SnoreDetector {
     this.lastSnoreEnd = -1e9;
   }
 }
+
+// Genberegn pauser ud fra en gemt nats hændelser { t, d, p, s } (bruges til nætter
+// optaget før v1.4.0). Samme regler som live – undtagen tjekket for svag lyd i
+// stilheden, som kræver rå lyddata, der ikke gemmes.
+export const PAUSE_LOGIC = 2;
+export function pausesFromEvents(events, opts = {}) {
+  const o = { ...DEFAULTS, ...opts };
+  let lastSnoreEnd = -1e9, lastAnyEnd = -1e9;
+  const recent = [], out = [];
+  for (const e of events) {
+    const start = e.t, end = e.t + e.d;
+    const pause = start - lastSnoreEnd;
+    if (pause >= o.minPauseSec && pause <= o.maxPauseSec && lastAnyEnd <= lastSnoreEnd + 0.01) {
+      const before = recent.filter((r) => r.end <= lastSnoreEnd + 0.01 && r.end >= lastSnoreEnd - o.boutWindowSec);
+      if (before.length >= o.boutMinSnores) {
+        const peaks = before.map((r) => r.peak).sort((a, b) => a - b);
+        const typical = peaks[Math.floor(peaks.length / 2)];
+        const strong = e.p >= typical + 3 && e.d >= 0.3 && e.d <= 6;
+        if (strong || e.s) {
+          out.push({ t: +lastSnoreEnd.toFixed(1), d: +pause.toFixed(1), r: e.p, strong: strong ? 1 : 0 });
+          lastSnoreEnd = -1e9;
+        }
+      }
+    }
+    if (e.s) { lastSnoreEnd = end; recent.push({ end, peak: e.p }); if (recent.length > 40) recent.shift(); }
+    lastAnyEnd = end;
+  }
+  return out;
+}
