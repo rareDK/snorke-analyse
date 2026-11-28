@@ -1,7 +1,7 @@
 import { SnoreDetector, pausesFromEvents, PAUSE_LOGIC } from './detector.js';
 
 // Versionsnummer: hæves ved hver ændring. BUILD udfyldes automatisk ved udgivelse (commit + dato).
-export const VERSION = '1.5.1';
+export const VERSION = '1.5.2';
 const BUILD = '__BUILD__';
 document.getElementById('version').textContent = `v${VERSION}` + (BUILD.startsWith('__') ? ' · lokal' : ` · ${BUILD}`);
 
@@ -598,4 +598,14 @@ async function renderSettings() {
 upgradeAll().then(renderLastNight);
 renderTonight();
 navigator.storage?.persist?.();
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+if ('serviceWorker' in navigator) {
+  // updateViaCache: 'none' = tjek altid for ny sw.js; ved ny version genindlæses siden automatisk
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => {
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update(); });
+  });
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (hadController && !reloaded && !rec) { reloaded = true; location.reload(); }
+  });
+}
