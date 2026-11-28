@@ -26,5 +26,20 @@ jobs:
           sed -i "s|__BUILD__|${GITHUB_SHA::7}|" _site/sw.js
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
-      - id: d
+      # GitHub finder af og til ikke den uploadede pakke med det samme – prøv op til 3 gange
+      - id: d1
         uses: actions/deploy-pages@v5
+        continue-on-error: true
+      - if: steps.d1.outcome == 'failure'
+        run: sleep 45
+      - id: d2
+        if: steps.d1.outcome == 'failure'
+        uses: actions/deploy-pages@v5
+        continue-on-error: true
+      - if: steps.d1.outcome == 'failure' && steps.d2.outcome == 'failure'
+        run: sleep 90
+      - id: d3
+        if: steps.d1.outcome == 'failure' && steps.d2.outcome == 'failure'
+        uses: actions/deploy-pages@v5
+      - id: d
+        run: echo "page_url=https://raredk.github.io/snorke-analyse/" >> "$GITHUB_OUTPUT"
